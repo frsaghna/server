@@ -3239,6 +3239,27 @@ $CONFIG = [
 	'filelocking.enabled' => true,
 
 	/**
+	 * Keep a file and all its parent folders locked while the file is being read.
+	 *
+	 * If set to ``false``, only the file itself is locked, and only until it has
+	 * been opened. This saves requests to the locking backend for every download
+	 * and preview, especially in deep folder structures, and a running download no
+	 * longer prevents others from changing, moving or deleting the file with a
+	 * "423 Locked" error. Writing still takes all locks, and a file can't be opened
+	 * while it is being written.
+	 *
+	 * WARNING: Without these locks a file can be overwritten while it is being
+	 * read. Local storages overwrite existing files in place, so a running download
+	 * would be cut off or deliver a mix of old and new content. Only set this to
+	 * ``false`` if ``localstorage.unlink_on_truncate`` is set to ``true``, or if the
+	 * files are in an object store, which replaces files as a whole. External
+	 * storages that overwrite files in place are always affected.
+	 *
+	 * Defaults to ``true``
+	 */
+	'filelocking.read_locks' => true,
+
+	/**
 	 * Set the lock's time-to-live (TTL) in seconds. Locks older than this are
 	 * automatically cleaned up.
 	 *
