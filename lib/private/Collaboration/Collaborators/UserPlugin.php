@@ -7,6 +7,7 @@
 
 namespace OC\Collaboration\Collaborators;
 
+use OC\Config\UserConfig;
 use OCP\Collaboration\Collaborators\ISearchPlugin;
 use OCP\Collaboration\Collaborators\ISearchResult;
 use OCP\Collaboration\Collaborators\SearchResultType;
@@ -31,6 +32,7 @@ readonly class UserPlugin implements ISearchPlugin {
 		private IUserSession $userSession,
 		private IUserStatusManager $userStatusManager,
 		private IDBConnection $connection,
+		private UserConfig $userConfig,
 	) {
 	}
 
@@ -53,6 +55,7 @@ readonly class UserPlugin implements ISearchPlugin {
 			if (!$shareeEnumerationRestrictToGroup && !$shareeEnumerationRestrictToPhone) {
 				// No restrictions, search everything.
 				$usersByDisplayName = $this->userManager->searchDisplayName($search, $limit, $offset);
+				$this->preloadConfig($usersByDisplayName);
 				foreach ($usersByDisplayName as $user) {
 					if ($user->isEnabled()) {
 						$users[$user->getUID()] = ['wide', $user];
@@ -62,6 +65,7 @@ readonly class UserPlugin implements ISearchPlugin {
 				if ($shareeEnumerationRestrictToGroup) {
 					foreach ($allowedGroups as $groupId) {
 						$usersInGroup = $this->groupManager->displayNamesInGroup($groupId, $search, $limit, $offset);
+						$this->userConfig->preloadUsers(array_map(strval(...), array_keys($usersInGroup)));
 						foreach ($usersInGroup as $userId => $displayName) {
 							$userId = (string)$userId;
 							$user = $this->userManager->get($userId);
@@ -76,10 +80,13 @@ readonly class UserPlugin implements ISearchPlugin {
 						$teams = $this->teamManager->getTeamsForUser($currentUser->getUID());
 						foreach ($teams as $team) {
 							$usersInTeam = $this->teamManager->getMembersOfTeam($team->getId(), $currentUser->getUID());
+							$usersInTeam = array_filter(
+								$usersInTeam,
+								static fn (string $displayName, int|string $userId): bool => str_contains(mb_strtolower((string)$userId), $lowerSearch) || str_contains(mb_strtolower($displayName), $lowerSearch),
+								ARRAY_FILTER_USE_BOTH,
+							);
+							$this->userConfig->preloadUsers(array_map(strval(...), array_keys($usersInTeam)));
 							foreach ($usersInTeam as $userId => $displayName) {
-								if (!str_contains(mb_strtolower($userId), $lowerSearch) && !str_contains(mb_strtolower($displayName), $lowerSearch)) {
-									continue;
-								}
 								$user = $this->userManager->get($userId);
 								if ($user !== null && $user->isEnabled()) {
 									$users[$userId] = ['wide', $user];
@@ -91,6 +98,7 @@ readonly class UserPlugin implements ISearchPlugin {
 
 				if ($shareeEnumerationRestrictToPhone) {
 					$usersInPhonebook = $this->userManager->searchKnownUsersByDisplayName($currentUser->getUID(), $search, $limit, $offset);
+					$this->preloadConfig($usersInPhonebook);
 					foreach ($usersInPhonebook as $user) {
 						if ($user->isEnabled()) {
 							$users[$user->getUID()] = ['wide', $user];
@@ -105,6 +113,7 @@ readonly class UserPlugin implements ISearchPlugin {
 			if ($this->shareManager->matchDisplayName()) {
 				// Re-use the results from earlier if possible
 				$usersByDisplayName ??= $this->userManager->searchDisplayName($search, $limit, $offset);
+				$this->preloadConfig($usersByDisplayName);
 				foreach ($usersByDisplayName as $user) {
 					if ($user->isEnabled() && (mb_strtolower($user->getDisplayName()) === $lowerSearch || ($this->shareManager->ignoreSecondDisplayName() && trim(mb_strtolower(preg_replace('/ \(.*\)$/', '', $user->getDisplayName()))) === $lowerSearch))) {
 						$users[$user->getUID()] = ['exact', $user];
@@ -197,5 +206,14 @@ readonly class UserPlugin implements ISearchPlugin {
 		}
 
 		return count($users) < $limit;
+	}
+
+	/**
+	 * The enabled state and the email address of each user are read from the user config.
+	 *
+	 * @param IUser[] $users
+	 */
+	private function preloadConfig(array $users): void {
+		$this->userConfig->preloadUsers(array_values(array_map(static fn (IUser $user): string => $user->getUID(), $users)));
 	}
 }

@@ -1874,14 +1874,17 @@ class UserConfig implements IUserConfig {
 			return;
 		}
 
+		// Set for users without any value as well, so that they are not queried again
+		if ($lazy !== true) {
+			$this->fastCache[$userId] ??= [];
+		}
+		if ($lazy !== false) {
+			$this->lazyCache[$userId] ??= [];
+		}
+
 		$rows = $result->fetchAllAssociative();
 		foreach ($rows as $row) {
-			$valueDetail = new UserConfigEntry(
-				value: $row['configvalue'] ?? '',
-				type: ValueType::from((int)($row['type'] ?? 0)),
-				flags: (int)($row['flags'] ?? 0),
-				crypto:$this->crypto,
-			);
+			$valueDetail = $this->createEntryFromRow($row);
 			if ($this->migrationCompleted && (($row['lazy'] ?? ($lazy ?? 0) ? 1 : 0) === 1)) {
 				/** @psalm-suppress InvalidArgument https://github.com/vimeo/psalm/issues/6350 */
 				$this->lazyCache[$userId][$row['appid']][$row['configkey']] = $valueDetail;
@@ -1891,6 +1894,57 @@ class UserConfig implements IUserConfig {
 			}
 		}
 		$result->closeCursor();
+	}
+
+	private function createEntryFromRow(array $row): UserConfigEntry {
+		return new UserConfigEntry(
+			value: $row['configvalue'] ?? '',
+			type: ValueType::from((int)($row['type'] ?? 0)),
+			flags: (int)($row['flags'] ?? 0),
+			crypto:$this->crypto,
+		);
+	}
+
+	/**
+	 * Load the non-lazy config of several users at once.
+	 *
+	 * To be used before reading the config of each user in a loop, which would
+	 * otherwise run one query per user.
+	 *
+	 * @param list<string> $userIds
+	 */
+	public function preloadUsers(array $userIds): void {
+		if (!$this->migrationCompleted) {
+			return;
+		}
+
+		$userIds = array_filter(
+			array_unique($userIds),
+			fn (string $userId): bool => $userId !== '' && strlen($userId) <= self::USER_MAX_LENGTH && !$this->isLoaded($userId, false),
+		);
+		// A single user is loaded when needed
+		if (count($userIds) < 2) {
+			return;
+		}
+
+		foreach (array_chunk($userIds, IQueryBuilder::MAX_IN_PARAMETERS) as $chunk) {
+			$qb = $this->connection->getQueryBuilder();
+			$qb->select('userid', 'appid', 'configkey', 'configvalue', 'type', 'flags')
+				->from('preferences')
+				->where($qb->expr()->in('userid', $qb->createNamedParameter($chunk, IQueryBuilder::PARAM_STR_ARRAY)))
+				->andWhere($qb->expr()->eq('lazy', $qb->createNamedParameter(0, IQueryBuilder::PARAM_INT)));
+
+			$entries = array_fill_keys($chunk, []);
+			$result = $qb->executeQuery();
+			while ($row = $result->fetchAssociative()) {
+				$entries[$row['userid']][$row['appid']][$row['configkey']] = $this->createEntryFromRow($row);
+			}
+			$result->closeCursor();
+
+			foreach ($entries as $userId => $userEntries) {
+				$this->fastCache[(string)$userId] = $userEntries;
+			}
+		}
 	}
 
 	/**
