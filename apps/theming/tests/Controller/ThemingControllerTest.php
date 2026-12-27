@@ -11,8 +11,8 @@ namespace OCA\Theming\Tests\Controller;
 use OC\L10N\L10N;
 use OCA\Theming\Controller\ThemingController;
 use OCA\Theming\ImageManager;
-use OCA\Theming\ITheme;
 use OCA\Theming\Service\ThemesService;
+use OCA\Theming\Service\ThemeStylesheetService;
 use OCA\Theming\ThemingDefaults;
 use OCP\App\IAppManager;
 use OCP\AppFramework\Http;
@@ -48,6 +48,7 @@ class ThemingControllerTest extends TestCase {
 	private ImageManager&MockObject $imageManager;
 	private IURLGenerator&MockObject $urlGenerator;
 	private ThemesService&MockObject $themesService;
+	private ThemeStylesheetService&MockObject $themeStylesheetService;
 	private INavigationManager&MockObject $navigationManager;
 	private IEventDispatcher&MockObject $eventDispatcher;
 
@@ -63,6 +64,7 @@ class ThemingControllerTest extends TestCase {
 		$this->urlGenerator = $this->createMock(IURLGenerator::class);
 		$this->imageManager = $this->createMock(ImageManager::class);
 		$this->themesService = $this->createMock(ThemesService::class);
+		$this->themeStylesheetService = $this->createMock(ThemeStylesheetService::class);
 		$this->navigationManager = $this->createMock(INavigationManager::class);
 		$this->eventDispatcher = $this->createMock(IEventDispatcher::class);
 
@@ -84,6 +86,7 @@ class ThemingControllerTest extends TestCase {
 			$this->appManager,
 			$this->imageManager,
 			$this->themesService,
+			$this->themeStylesheetService,
 			$this->navigationManager,
 			$this->eventDispatcher,
 		);
@@ -832,54 +835,23 @@ class ThemingControllerTest extends TestCase {
 		$this->assertEquals($response, $this->themingController->getManifest('core'));
 	}
 
-	/**
-	 * @param list<array{name: string, content: string}> $meta
-	 */
-	private function getThemeStylesheet(array $meta, bool $plain, int $type = ITheme::TYPE_THEME): string {
-		$theme = $this->createMock(ITheme::class);
-		$theme->method('getType')->willReturn($type);
-		$theme->method('getCSSVariables')->willReturn(['--color-main-background' => '#000', '--font-face' => 'sans-serif']);
-		$theme->method('getCustomCss')->willReturn('');
-		$theme->method('getMeta')->willReturn($meta);
-		$this->themesService->method('getThemes')->willReturn(['dark' => $theme]);
-
-		return $this->themingController->getThemeStylesheet('dark', $plain)->render();
+	public static function dataGetCombinedStylesheet(): array {
+		return [
+			'version of the current state' => ['0123456789abcdef', 'private, max-age=86400, must-revalidate'],
+			'version of another state' => ['fedcba9876543210', 'no-cache, no-store, must-revalidate'],
+			'no version' => ['', 'no-cache, no-store, must-revalidate'],
+		];
 	}
 
-	public function testGetThemeStylesheetSetsColorScheme(): void {
-		$css = $this->getThemeStylesheet([['name' => 'color-scheme', 'content' => 'dark']], true);
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'dataGetCombinedStylesheet')]
+	public function testGetCombinedStylesheet(string $version, string $cacheControl): void {
+		$this->themeStylesheetService->method('getCombinedCss')->willReturn(':root { }');
+		$this->themeStylesheetService->method('getCombinedCssHash')->willReturn('0123456789abcdef');
 
-		$this->assertMatchesRegularExpression('/^:root \{[^}]*color-scheme:dark;[^}]*\}/', $css);
-	}
+		$response = $this->themingController->getCombinedStylesheet($version);
 
-	public function testGetThemeStylesheetSetsColorSchemeOnRootForScopedTheme(): void {
-		$css = $this->getThemeStylesheet([['name' => 'color-scheme', 'content' => 'dark']], false);
-
-		$this->assertMatchesRegularExpression('/\[data-theme-dark\] \{[^}]*color-scheme:dark;[^}]*\}/', $css);
-		$this->assertStringContainsString(':root:has(> body[data-theme-dark]) { color-scheme:dark; }', $css);
-	}
-
-	public function testGetThemeStylesheetWithoutColorScheme(): void {
-		$css = $this->getThemeStylesheet([], false);
-
-		$this->assertStringNotContainsString('color-scheme', $css);
-	}
-
-	public function testGetThemeStylesheetKeepsFontFaceOnRoot(): void {
-		$css = $this->getThemeStylesheet([], true);
-
-		$this->assertStringContainsString('--font-face:sans-serif;', $css);
-	}
-
-	public function testGetThemeStylesheetOmitsFontFaceForScopedColorTheme(): void {
-		$css = $this->getThemeStylesheet([], false);
-
-		$this->assertStringNotContainsString('--font-face', $css);
-	}
-
-	public function testGetThemeStylesheetKeepsFontFaceForScopedFontTheme(): void {
-		$css = $this->getThemeStylesheet([], false, ITheme::TYPE_FONT);
-
-		$this->assertStringContainsString('--font-face:sans-serif;', $css);
+		$this->assertSame(':root { }', $response->render());
+		$this->assertSame('text/css', $response->getHeaders()['Content-Type']);
+		$this->assertSame($cacheControl, $response->getHeaders()['Cache-Control']);
 	}
 }
